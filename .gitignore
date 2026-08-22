@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+outputs/
+obliq-ir-data/
+*.jsonl
+*.gz
+.venv/
