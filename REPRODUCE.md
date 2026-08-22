@@ -106,7 +106,9 @@ file published as `data/train/obliq_ir_train.jsonl.gz`; use it directly to skip 
 ### Stage 7 — train
 
 ```bash
-sbatch scripts/train_obliq_ir_40gpu.sh
+# supply your own partition/QoS -- the launcher hardcodes no cluster settings
+export OBLIQ_REPO_ROOT=$PWD
+sbatch --partition=<your_partition> --qos=<your_qos> scripts/train_obliq_ir_40gpu.sh
 ```
 
 | | |

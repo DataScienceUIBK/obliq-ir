@@ -118,9 +118,6 @@ python rerank/eval_rerank.py --in_dir work/run --obliq_root work/obliq_local \
 # -> ndcg@10_gold = 0.1402566065886442   (identical to the paper)
 ```
 
-📋 **[TESTING.md](TESTING.md)** records exactly which parts of this repo have been executed and what they
-reproduce — including the full public end-to-end run above.
-
 ## 🔬 Analysis on the released runs
 
 The published run files are *slim* (`[doc_id, score]`, no document text — 66× smaller). Every id resolves
@@ -165,7 +162,7 @@ python data_gen/gen_queries.py --task $T --queries_per_doc 1          # 3. per-m
 python data_gen/mine_hard_negatives_fast.py --task $T                 # 4. BM25 negatives
 python data_gen/mine_luar_positives_writing.py --task writing --positives_per_anchor 3   # 5. teacher graph
 python scripts/assemble_training_mix.py                               # 6. training mixture
-sbatch scripts/train_obliq_ir_40gpu.sh                                # 7. train (40×H100, ~50 min)
+OBLIQ_REPO_ROOT=$PWD sbatch --partition=<yours> scripts/train_obliq_ir_40gpu.sh   # 7. train (40×H100, ~50 min)
 python rerank/save_topk.py  ...                                       # 8. retrieve
 python rerank/eval_rerank.py ...                                      # 9. score
 ```
