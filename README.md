@@ -22,8 +22,8 @@
 
 ## 📌 What is oblique retrieval?
 
-Relevance is usually **topical** — the document is about what you asked. Oblique retrieval is the case where
-it is not: the thing that makes a document relevant is a *latent attribute* it barely surfaces.
+Relevance is usually **topical** — the document is about what you asked. Oblique retrieval is the case
+where it is not: what makes a document relevant is a *latent attribute* it barely surfaces.
 
 | Task | The latent attribute | The query looks like |
 |---|---|---|
@@ -32,12 +32,13 @@ it is not: the thing that makes a document relevant is a *latent attribute* it b
 | ✍️ **Writing-Style** | the authorial fingerprint | a prose snippet, "find this voice on other topics" |
 | 🏛️ **Congress Hearings** | the rhetorical dynamic | a hazy, half-remembered recollection |
 
-[OBLIQ-Bench](https://huggingface.co/datasets/dianetc/OBLIQ-Bench) shows the damage: pipelines built on
-frontier LLMs score near zero on most of these, while the same LLMs happily *verify* relevance once a
-candidate is put in front of them. **The bottleneck is first-stage search.** OBLIQ-IR is a 3B single-vector
-retriever built for exactly that bottleneck.
+[OBLIQ-Bench](https://huggingface.co/datasets/dianetc/OBLIQ-Bench), which named the setting, shows the
+damage: pipelines built on frontier LLMs score near zero on most of these, while the same LLMs happily
+*verify* relevance once a candidate is put in front of them. The bottleneck is first-stage search.
 
-## ⚡ Quickstart
+OBLIQ-IR is a 3B single-vector retriever trained for that bottleneck.
+
+## ⚡ Use the model
 
 ```bash
 pip install -r requirements.txt
@@ -56,6 +57,55 @@ scores = model.similarity(q, d)
 > ⚠️ The `query: ` / `passage: ` prefixes are **required**.
 > Do **not** add a task-instruction prefix — the model was neither trained nor evaluated with one.
 
+## 🛠️ Build it yourself
+
+Two guides, in the order you would use them:
+
+| | |
+|---|---|
+| **[data_gen/README.md](data_gen/README.md)** | how the training data is generated — the three query lenses, hard-negative mining, and the authorship kNN graph |
+| **[TRAINING.md](TRAINING.md)** | training, retrieval, evaluation, reranking, merging |
+
+The short version:
+
+```bash
+export OBLIQ_REPO_ROOT=$PWD
+python scripts/download_obliq_bench.py --out_dir work/obliq_local      # benchmark
+
+python data_gen/annotate_attribute.py        --task $T                 # describe the latent attribute
+python data_gen/gen_queries.py               --task $T                 # write a query through its lens
+python data_gen/mine_hard_negatives_fast.py  --task $T                 # BM25 hard negatives
+python data_gen/mine_luar_positives_writing.py --task writing --positives_per_anchor 3   # teacher graph
+python scripts/assemble_training_mix.py                                # -> training mixture
+
+sbatch --partition=<yours> scripts/train_obliq_ir_40gpu.sh             # train
+
+python rerank/save_topk.py   --model_path <ckpt> --out_dir work/run --obliq_root work/obliq_local ...
+python rerank/eval_rerank.py --in_dir work/run  --obliq_root work/obliq_local ...
+```
+
+Don't want to regenerate 10⁵ LM calls? The exact mixture we trained on is on the Hub:
+
+```bash
+huggingface-cli download DataScience-UIBK/OBLIQ-IR-Data --repo-type dataset \
+    --include 'data/train/*' --local-dir obliq-ir-data
+```
+
+## 🧠 How it works
+
+Two training signals, mixed into **one encoder shared by all tasks**.
+
+**1. Per-mechanism synthetic queries.** An instruction LM reads a document, writes a description of the
+task's latent attribute, then writes a query through one of three lenses matched to the OBLIQ query
+mechanisms — *descriptive*, *analogue*, *tip-of-the-tongue* — with four BM25 hard negatives per query.
+
+**2. kNN-graph distillation from a frozen authorship encoder** *(writing only)*. The teacher's k=3
+nearest-neighbour graph over the writing corpus supplies anchor–positive pairs. **Only the topology is
+used — the teacher's similarity scores are discarded.** That transfers a style-versus-topic inductive bias
+no topical lens can express, lifting Writing-Style from .096 to **.211**.
+
+Neither stage ever touches the OBLIQ qrels.
+
 ## 📊 Results
 
 NDCG@10 Gold. *Full* adds TourRank (Y=5) on Math/Twitter/Congress; on Writing the selected policy is the
@@ -70,116 +120,27 @@ identity, so the dense model **is** the full system there.
 | OBLIQ-IR *(no distillation)* | .096 | .148 | .158 | .196 |
 | OBLIQ-IR *dense* | **.211** | .140 | .151 | .187 |
 | 🏆 **OBLIQ-IR *full*** | **.211** | **.171** | **.177** | **.281** |
-| *Oracle GPT-5.2 Tournament (not attainable)* | *.515* | *.279* | *.331* | *.913* |
 
 Gains are large and significant on Writing (+0.116) and Congress (+0.085, both *p*<0.001), and marginal on
 Math (*p*=0.08) and Twitter (*p*=0.06). We do not claim the fifth task, WildChat-Errors.
 
-## 🧠 Method
-
-Two training-time signals, mixed into **one encoder shared by all tasks**.
-
-**1. Per-mechanism synthetic queries.** An instruction LM reads a document, writes a description of the
-task's latent attribute, then writes a query through one of three lenses matched to the OBLIQ query
-mechanisms — *descriptive*, *analogue*, *tip-of-the-tongue* — with four BM25 hard negatives per query.
-
-**2. kNN-graph distillation from a frozen authorship encoder** *(writing only)*. The teacher's k=3
-nearest-neighbour graph over the writing corpus supplies anchor–positive pairs. **Only the topology is
-used — the teacher's similarity scores are discarded.** That transfers a style-versus-topic inductive bias
-no topical lens can express, lifting Writing from .096 to **.211**.
-
-Neither stage ever touches the OBLIQ qrels.
-
-## ✅ Verify the paper's numbers
-
-Every published number is recomputable from the released artifacts — no GPU needed:
-
-```bash
-huggingface-cli download DataScience-UIBK/OBLIQ-IR-Data --repo-type dataset --local-dir obliq-ir-data
-python scripts/download_obliq_bench.py --out_dir work/obliq_local
-python eval/verify_paper_numbers.py --runs obliq-ir-data/data/runs --obliq_root work/obliq_local
-```
+## 🗂️ Layout
 
 ```
-OK   obliq_ir_dense/writing      computed=0.2114 -> 0.211   paper=0.211
-OK   obliq_ir_dense/math         computed=0.1403 -> 0.140   paper=0.140
-...
-All cells match the paper.
+data_gen/   query generation, prompts, BM25 negatives, authorship kNN mining  (see its README)
+scripts/    download benchmark · assemble mixture · SLURM launcher · merge LoRA
+train/      the training script
+rerank/     dense retrieval · TourRank · task-aware listwise · scoring
+eval/       standalone dense evaluation
 ```
 
-Run the retriever yourself and get the paper's ranking **bit-for-bit**:
+## 🧩 Which checkpoint?
 
-```bash
-python rerank/save_topk.py --model_path DataScience-UIBK/OBLIQ-IR-3B-LoRA \
-    --out_dir work/run --obliq_root work/obliq_local --tasks math \
-    --doc_batch_size 16 --max_doc_tokens 1024
-python rerank/eval_rerank.py --in_dir work/run --obliq_root work/obliq_local \
-    --tasks math --ranking_suffix _topk.jsonl --out_json work/run/_eval.json
-# -> ndcg@10_gold = 0.1402566065886442   (identical to the paper)
-```
-
-## 🔬 Analysis on the released runs
-
-The published run files are *slim* (`[doc_id, score]`, no document text — 66× smaller). Every id resolves
-against the public benchmark, and the analysis scripts accept **both** the slim and full formats:
-
-```bash
-python eval/per_query_failure_analysis.py \
-    --dense_dir obliq-ir-data/data/runs/obliq_ir_dense \
-    --rerank_dir obliq-ir-data/data/runs/obliq_ir_tourrank \
-    --obliq_root work/obliq_local --out per_query.json
-
-python eval/bootstrap_ci.py --task math \
-    --ranking_a obliq-ir-data/data/runs/obliq_ir_dense/math.jsonl \
-    --ranking_b obliq-ir-data/data/runs/obliq_ir_tourrank/math.jsonl
-```
-
-Need the document text back (e.g. to run a reranker)?
-
-```bash
-python scripts/rehydrate_runs.py --run obliq-ir-data/data/runs/obliq_ir_dense/writing.jsonl \
-    --task writing --obliq_root work/obliq_local --out writing_full.jsonl
-```
-
-## 🗂️ Repository layout
-
-```
-data_gen/   Stage A/B query generation, prompts, BM25 negatives, authorship kNN mining
-train/      the exact training script
-rerank/     save_topk · tourrank · task-aware listwise · eval
-eval/       dense eval · bootstrap CIs · latency · per-query · verify_paper_numbers
-scripts/    download benchmark · assemble mixture · SLURM launcher · merge LoRA · rehydrate runs
-```
-
-## 🔁 Reproduce from scratch
-
-See **[REPRODUCE.md](REPRODUCE.md)** for the full pipeline. In short:
-
-```bash
-python scripts/download_obliq_bench.py --out_dir work/obliq_local     # 1. benchmark
-python data_gen/annotate_attribute.py --task $T                       # 2. latent attribute
-python data_gen/gen_queries.py --task $T --queries_per_doc 1          # 3. per-mechanism query
-python data_gen/mine_hard_negatives_fast.py --task $T                 # 4. BM25 negatives
-python data_gen/mine_luar_positives_writing.py --task writing --positives_per_anchor 3   # 5. teacher graph
-python scripts/assemble_training_mix.py                               # 6. training mixture
-OBLIQ_REPO_ROOT=$PWD sbatch --partition=<yours> scripts/train_obliq_ir_40gpu.sh   # 7. train (40×H100, ~50 min)
-python rerank/save_topk.py  ...                                       # 8. retrieve
-python rerank/eval_rerank.py ...                                      # 9. score
-```
-
-Stages 2–3 need an instruction LM served with vLLM; stage 5 needs the frozen authorship encoder.
-
-## 🧩 Which model should I use?
-
-| | [`OBLIQ-IR-3B`](https://huggingface.co/DataScience-UIBK/OBLIQ-IR-3B) | [`OBLIQ-IR-3B-LoRA`](https://huggingface.co/DataScience-UIBK/OBLIQ-IR-3B-LoRA) |
-|---|---|---|
-| Size | 6.1 GB | 48 MB |
-| Needs the base model | no | yes (fetched automatically) |
-| Reproduces the paper | within 2e-03 | **bit-for-bit** |
-| Use it for | everyday use | reproducing the tables |
-
-Folding a LoRA delta into bf16 weights is slightly lossy, so the merged model differs in the third decimal.
-Both are fine to use; only the adapter is exact.
+| | [`OBLIQ-IR-3B`](https://huggingface.co/DataScience-UIBK/OBLIQ-IR-3B) | [`OBLIQ-IR-3B-LoRA`](https://huggingface.co/DataScience-UIBK/OBLIQ-IR-3B-LoRA) | [`…-no-distill`](https://huggingface.co/DataScience-UIBK/OBLIQ-IR-3B-no-distill) |
+|---|---|---|---|
+| Size | 6.1 GB | 48 MB | 6.1 GB |
+| Needs the base model | no | yes (automatic) | no |
+| What it is | the model, merged | the same weights as an adapter | ablation without the distillation |
 
 ## 📄 Citation
 
@@ -200,5 +161,5 @@ Llama 3.2, whose community licence also applies.
 
 Retrieval by authorial fingerprint can link texts to an author across topics and venues, and so deanonymise
 pseudonymous writers. The authorship encoder we distil is trained on Reddit data, and because style
-correlates with demography and dialect, the distilled structure may carry those correlates. We did not audit
-for this; any deployment over people's writing should.
+correlates with demography and dialect, the distilled structure may carry those correlates. We did not
+audit for this; any deployment over people's writing should.
